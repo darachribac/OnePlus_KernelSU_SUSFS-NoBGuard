@@ -1,0 +1,174 @@
+name: Build OP13S Kernel (BBG removed, nothing published)
+
+# OnePlus 13s = CPH2723 / OP612BL1 / SM8750 (soc 'sun'), android15-6.6 source, A16 firmware.
+# Reads configs/a16/OP13S_noBBG.json (a copy of configs/a16/OP13S.json with "bbg": false),
+# so the 'Add BBG' step of
+# .github/actions/build-kernel is skipped and CONFIG_BBG never reaches gki_defconfig.
+# Output = Actions run artifact only (retained 90 days). No release, no tag, no cache writes.
+
+on:
+  workflow_dispatch:
+    inputs:
+      ksu_options:
+        description: 'KernelSU build json'
+        required: true
+        type: string
+        default: '[{"type":"ksun","hash":"dev"}]'
+      optimize_level:
+        description: 'Compiler optimization level'
+        required: true
+        type: choice
+        options: [O2, O3]
+        default: O2
+      mlgo:
+        description: 'Enable MLGO [Machine Learning Guided Optimization]'
+        required: false
+        type: boolean
+        default: true
+      clean_build:
+        description: 'Clean build: skip ccache restore and ccache release writes'
+        type: boolean
+        default: true
+      debug:
+        description: 'Dump debug artifacts (build.log, vmlinux, System.map, .ko files)'
+        required: false
+        type: boolean
+        default: true
+      build_timestamp:
+        description: 'Custom kernel build timestamp for uname -a. Empty = current time.'
+        type: string
+        default: ''
+      susfs_ref:
+        description: 'SusFS branch or commit for android15-6.6 (empty = gki-android15-6.6)'
+        type: string
+        default: 'gki-android15-6.6'
+      kernel_name:
+        description: 'LOCALVERSION suffix shown by uname -a'
+        type: string
+        default: 'OP-WILD'
+
+permissions:
+  contents: read
+
+jobs:
+  set-matrix:
+    runs-on: ubuntu-24.04
+    outputs:
+      matrix: ${{ steps.build-matrix.outputs.matrix }}
+    steps:
+      - name: Checkout configs
+        uses: actions/checkout@v6
+        with:
+          sparse-checkout: |
+            configs/
+          sparse-checkout-cone-mode: false
+
+      - name: Build matrix for OP13S with BBG removed
+        id: build-matrix
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "::group::Matrix generation"
+          test -f configs/a16/OP13S_noBBG.json || { echo "::error::configs/a16/OP13S_noBBG.json missing"; exit 1; }
+          echo "Repo config:";
+          jq '.' configs/a16/OP13S_noBBG.json
+          merged=$(jq -nc \
+            --slurpfile cfg configs/a16/OP13S_noBBG.json \
+            --argjson ksu '${{ inputs.ksu_options }}' \
+            --arg uname '${{ inputs.kernel_name }}' \
+            '($cfg[0] | .bbg = false | .uname = $uname) as $dev
+             | [ $ksu[] as $k | ($dev + {ksu_type: ($k.type | ascii_upcase), ksu_hash: $k.hash}) ]')
+          echo "$merged" | jq -e '.[0].bbg == false' > /dev/null || { echo "::error::bbg was not forced to false"; exit 1; }
+          echo "Applied config:"
+          echo "$merged" | jq '.[0] | {model, soc, branch, manifest, android_version, kernel_version, os_version, bbg, susfs, uname}'
+          echo "Matrix entries: $(echo "$merged" | jq 'length')"
+          echo "matrix=$(echo "$merged" | jq -c '{include: .}')" >> "$GITHUB_OUTPUT"
+          echo "::endgroup::"
+
+  build:
+    name: build (${{ matrix.model }}, ${{ matrix.os_version }}, ${{ matrix.android_version }}-${{ matrix.kernel_version }}, ${{ matrix.ksu_type }})
+    needs: set-matrix
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.set-matrix.outputs.matrix) }}
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 1
+
+      - name: Install Minimal Dependencies
+        run: |
+          set -euo pipefail
+          sudo apt-get -o Acquire::Retries=3 update -qq
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            git curl ca-certificates build-essential clang lld flex bison \
+            libelf-dev libssl-dev libncurses-dev zlib1g-dev liblz4-tool \
+            libxml2-utils rsync unzip dwarves file python3 ccache jq bc dos2unix kmod libdw-dev elfutils pigz aria2 zstd
+          sudo apt-get clean
+
+      - name: Configure ccache (bounded)
+        run: |
+          set -euo pipefail
+          CACHE_DIR="${{ github.workspace }}/.ccache"
+          mkdir -p "$CACHE_DIR"
+          SETTINGS=(
+            "CCACHE_DIR=$CACHE_DIR"
+            "CCACHE_MAXSIZE=12G"
+            "CCACHE_COMPILERCHECK=content"
+            "CCACHE_BASEDIR=${GITHUB_WORKSPACE}"
+            "CCACHE_NOHASHDIR=true"
+            "CCACHE_IGNOREOPTIONS=--sysroot*"
+            "CCACHE_COMPRESSION=true"
+            "CCACHE_COMPRESSION_LEVEL=3"
+            "CCACHE_DIRECT=true"
+            "CCACHE_FILE_CLONE=true"
+            "CCACHE_INODE_CACHE=true"
+            "CCACHE_IS_KERNEL_COMPILING=true"
+            "CCACHE_UMASK=002"
+            "CCACHE_LOGFILE=${GITHUB_WORKSPACE}/ccache.log"
+            "CCACHE_SLOPPINESS=file_macro,time_macros,include_file_mtime,include_file_ctime,pch_defines,system_headers,locale"
+          )
+          for setting in "${SETTINGS[@]}"; do
+            export "$setting"
+            echo "$setting" >> "$GITHUB_ENV"
+          done
+          if ccache --help 2>&1 | grep -q 'depend_mode'; then
+            export CCACHE_DEPEND=true
+            echo "CCACHE_DEPEND=true" >> "$GITHUB_ENV"
+          fi
+          ccache --version | head -1
+
+      - name: Build Kernel (bbg forced off, nothing published)
+        id: build
+        uses: ./.github/actions/build-kernel
+        with:
+          op_config_json: ${{ toJSON(matrix) }}
+          ksu_type: ${{ matrix.ksu_type }}
+          ksu_branch_or_hash: ${{ matrix.ksu_hash }}
+          susfs_commit_hash_or_branch: ${{ inputs.susfs_ref }}
+          optimize_level: ${{ inputs.optimize_level }}
+          mlgo: ${{ inputs.mlgo }}
+          build_timestamp: ${{ inputs.build_timestamp }}
+          clean: ${{ inputs.clean_build }}
+          debug: ${{ inputs.debug }}
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          toolchain_direct: true
+          save_cache: false
+          artifact_retention_days: 90
+
+      - name: Report
+        if: always()
+        run: |
+          cat >> "$GITHUB_STEP_SUMMARY" << EOF
+          ## ${{ matrix.model }} (${{ matrix.os_version }}) - ${{ job.status }}
+
+          - Kernel: `${{ steps.build.outputs.kernel_version }}`
+          - KernelSU: `${{ matrix.ksu_type }}` v${{ steps.build.outputs.ksu_version }}
+          - SUSFS: `${{ steps.build.outputs.susfs_version }}`
+          - Baseband Guard (BBG): **removed** - the Add BBG step is skipped for this build
+          - Flashable ZIP: `${{ steps.build.outputs.zip_name }}` (Actions artifact only)
+          - Image SHA256: `${{ steps.build.outputs.image_sha256 }}`
+          - ZIP SHA256: `${{ steps.build.outputs.zip_sha256 }}`
+          EOF
