@@ -5,6 +5,11 @@ inputs:
     description: 'Folder path to save Kernel source'
     required: true
     type: string
+  toolchain_direct:
+    description: 'Download toolchain archives straight from the source instead of the toolchain-cache release'
+    required: false
+    type: boolean
+    default: false
   github_token:
     description: 'GitHub Token'
     required: true
@@ -36,6 +41,7 @@ runs:
         PYTHONUNBUFFERED: "1"
         GITHUB_TOKEN: ${{ inputs.github_token }}
         DEBUG: ${{ inputs.debug }}
+        TOOLCHAIN_DIRECT: ${{ inputs.toolchain_direct }}
       working-directory: ${{ inputs.source_location }}
       run: |
         # Download Manifest Archives
@@ -58,6 +64,7 @@ runs:
             "AnyKernel3": "AnyKernel3"
         }
         DEBUG = os.environ.get("DEBUG", "false").lower() == "true"
+        DIRECT_MODE = os.environ.get("TOOLCHAIN_DIRECT", "false").strip().lower() == "true"
         aria_quiet_flags = "--quiet --summary-interval=0" if not DEBUG else ""
         
         curl_headers = (
@@ -98,7 +105,7 @@ runs:
                             break
                     
                     found_in_cache = False
-                    if label:
+                    if label and not DIRECT_MODE:
                         base_filename = f"{label}-{rev}.tar.gz"
                         BASE_URL = f"https://github.com/{TARGET_REPO}/releases/download/toolchain-cache"
                         
@@ -140,9 +147,15 @@ runs:
                                 found_in_cache = True
                             
                         if not found_in_cache:
-                            print(f"::error::[FATAL ERROR] Toolchain {base_filename} NOT FOUND in GitHub Release cache!")
-                            print(f"::error::[FATAL ERROR] Please Run Mirror Toolchain Workflow or select sync toolchain during build!!!")
-                            return False
+                            print(f"  [DIRECT] {base_filename} not in mirror cache; downloading from source: {url}")
+                            fallback_file = "dynamic_fallback.tar.gz"
+                            fallback_path = os.path.join(shm_workspace, fallback_file)
+                            aria_cmd = f"aria2c -x16 -s16 -k1M -j16 --allow-overwrite=true --retry-wait=5 --max-tries=10 -d {shm_workspace} -o {fallback_file} {aria_quiet_flags} {aria2_headers} '{url}'"
+                            subprocess.run(aria_cmd, shell=True, check=True)
+                            extract_cmd = f"tar -I 'pigz -p {NPROC} -b 256' -x --record-size=1M -f {fallback_path} --no-same-owner -C {path} {strip}"
+                            subprocess.run(extract_cmd, shell=True, check=True)
+                            shutil.rmtree(shm_workspace, ignore_errors=True)
+                            return True
                     
                     if found_in_cache:
                         parts = sorted(glob.glob(os.path.join(shm_workspace, f"*.part*")))
