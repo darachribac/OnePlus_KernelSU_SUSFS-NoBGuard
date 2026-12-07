@@ -98,6 +98,9 @@ jobs:
         with:
           fetch-depth: 1
 
+      - name: Disk Cleanup
+        uses: ./.github/actions/disk-cleanup
+
       - name: Install Minimal Dependencies
         run: |
           set -euo pipefail
@@ -140,11 +143,20 @@ jobs:
           fi
           ccache --version | head -1
 
+      - name: Prepare device config JSON
+        id: cfg
+        shell: bash
+        run: |
+          set -euo pipefail
+          jq -nc --argjson m '${{ toJSON(matrix) }}' '$m | del(.ksu_type, .ksu_hash)' > /tmp/op13s_config.json
+          jq '.' /tmp/op13s_config.json
+          echo "config_json=$(jq -c . /tmp/op13s_config.json)" >> "$GITHUB_OUTPUT"
+
       - name: Build Kernel (bbg forced off, nothing published)
         id: build
         uses: ./.github/actions/build-kernel
         with:
-          op_config_json: ${{ toJSON(matrix) }}
+          op_config_json: ${{ steps.cfg.outputs.config_json }}
           ksu_type: ${{ matrix.ksu_type }}
           ksu_branch_or_hash: ${{ matrix.ksu_hash }}
           susfs_commit_hash_or_branch: ${{ inputs.susfs_ref }}
