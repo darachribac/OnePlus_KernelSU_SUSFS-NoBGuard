@@ -80,6 +80,14 @@ runs:
             "--header='Connection: keep-alive' "
         )
         
+        def aria_headers_for(project_url):
+            # git.codelinaro.org (GitLab) rejects aria2 requests that carry a browser
+            # User-Agent/Accept headers with HTTP 403. For those hosts keep aria2's own
+            # User-Agent and only send the keep-alive header (needed for -x16 downloads).
+            if ("git.codelinaro.org" in project_url) or ("gitlab.com" in project_url):
+                return "--header='Connection: keep-alive' "
+            return aria2_headers
+        
         print("::group::Download Manifest Archives")
         
         def sync_project(task):
@@ -150,7 +158,7 @@ runs:
                             print(f"  [DIRECT] {base_filename} not in mirror cache; downloading from source: {url}")
                             fallback_file = "dynamic_fallback.tar.gz"
                             fallback_path = os.path.join(shm_workspace, fallback_file)
-                            aria_cmd = f"aria2c -x16 -s16 -k1M -j16 --allow-overwrite=true --retry-wait=5 --max-tries=10 -d {shm_workspace} -o {fallback_file} {aria_quiet_flags} {aria2_headers} '{url}'"
+                            aria_cmd = f"aria2c -x16 -s16 -k1M -j16 --allow-overwrite=true --retry-wait=5 --max-tries=10 -d {shm_workspace} -o {fallback_file} {aria_quiet_flags} {aria_headers_for(url)} '{url}'"
                             subprocess.run(aria_cmd, shell=True, check=True)
                             extract_cmd = f"tar -I 'pigz -p {NPROC} -b 256' -x --record-size=1M -f {fallback_path} --no-same-owner -C {path} {strip}"
                             subprocess.run(extract_cmd, shell=True, check=True)
@@ -165,7 +173,7 @@ runs:
                     else:
                         direct_file = f"dynamic_file.tar.gz"
                         archive_path = os.path.join(shm_workspace, direct_file)
-                        aria_cmd = f"aria2c -x16 -s16 -k1M -j16 --allow-overwrite=true --retry-wait=5 --max-tries=10 -d {shm_workspace} -o {direct_file} {aria_quiet_flags} {aria2_headers} '{url}'"
+                        aria_cmd = f"aria2c -x16 -s16 -k1M -j16 --allow-overwrite=true --retry-wait=5 --max-tries=10 -d {shm_workspace} -o {direct_file} {aria_quiet_flags} {aria_headers_for(url)} '{url}'"
                         if DEBUG: print(f"  [DIRECT] Fetching: {url}")
                         subprocess.run(aria_cmd, shell=True, check=True, capture_output=not DEBUG)
                         extract_cmd = f"tar -I 'pigz -p {NPROC} -b 256' -x --record-size=1M -f {archive_path} -C {path} {strip}"
