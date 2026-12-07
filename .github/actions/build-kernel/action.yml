@@ -51,6 +51,21 @@ inputs:
   github_token:
     description: 'GitHub Token'
     required: true
+  save_cache:
+    description: 'Save the ccache bucket to the cache release (set false for unpublished/private runs)'
+    required: false
+    type: boolean
+    default: true
+  toolchain_direct:
+    description: 'Download toolchains from their source instead of the toolchain-cache release'
+    required: false
+    type: boolean
+    default: false
+  artifact_retention_days:
+    description: 'Days to keep the flashable ZIP run artifact (1-90)'
+    required: false
+    type: number
+    default: 90
 
 outputs:
   kernel_version:
@@ -106,8 +121,8 @@ runs:
     - name: 📥 Checkout Code
       uses: actions/checkout@v6
       with:
-        repository: ${{ env.ACTION_REPO }}
-        ref: ${{ env.ACTION_REF }}
+        repository: ${{ env.ACTION_REPO || github.repository }}
+        ref: ${{ env.ACTION_REF || github.ref }}
         path: action-source
         fetch-depth: 1
 
@@ -364,6 +379,7 @@ runs:
         source_location: ${{ env.CONFIG }}
         github_token: ${{ inputs.github_token }}
         debug: ${{ inputs.debug }}
+        toolchain_direct: ${{ inputs.toolchain_direct }}
 
     - name: Set Dir Paths
       shell: bash
@@ -1288,6 +1304,36 @@ runs:
         echo "✅ BBG LSM added"
         echo "::endgroup::"
 
+    - name: Strip BBG leftovers
+      if: ${{ env.OP_BBG == 'false' }}
+      shell: bash
+      run: |
+        set -euo pipefail
+        echo "::group::BBG disabled - removing any baseband_guard leftovers"
+        cd "$KERNEL_PLATFORM_FOLDER"
+        DEFCFG="$COMMON_KERNEL_FOLDER/arch/arm64/configs/gki_defconfig"
+        if grep -nE '^CONFIG_BBG' "$DEFCFG"; then
+          sed -i '/^CONFIG_BBG/d' "$DEFCFG"
+          echo "Removed CONFIG_BBG* lines from gki_defconfig"
+        else
+          echo "No CONFIG_BBG lines in gki_defconfig"
+        fi
+        if [ -e "$COMMON_KERNEL_FOLDER/security/baseband-guard" ] || [ -d "$KERNEL_PLATFORM_FOLDER/Baseband-guard" ]; then
+          rm -f "$COMMON_KERNEL_FOLDER/security/baseband-guard"
+          rm -rf "$KERNEL_PLATFORM_FOLDER/Baseband-guard"
+          sed -i '/baseband-guard/d' "$COMMON_KERNEL_FOLDER/security/Makefile" || true
+          sed -i '/security\/baseband-guard\/Kconfig/d' "$COMMON_KERNEL_FOLDER/security/Kconfig" || true
+          echo "Removed baseband-guard source integration"
+        else
+          echo "No baseband-guard integration present"
+        fi
+        if grep -n 'baseband_guard' "$COMMON_KERNEL_FOLDER/security/Kconfig"; then
+          sed -i 's/,baseband_guard//g' "$COMMON_KERNEL_FOLDER/security/Kconfig"
+          echo "Removed baseband_guard from the CONFIG_LSM default"
+        fi
+        echo "BBG will not be built"
+        echo "::endgroup::"
+
     - name: Apply KSU Hooks
       shell: bash
       if: ${{ env.NEED_HOOKS == 'true' }}
@@ -2119,6 +2165,30 @@ runs:
         echo "============================================"
         echo "::endgroup::"
 
+    - name: Verify BBG State
+      if: always() && steps.build_kernel_step.conclusion == 'success'
+      shell: bash
+      run: |
+        set -euo pipefail
+        echo "::group::BBG state check (requested: ${{ env.OP_BBG }})"
+        CFG=""
+        for c in "$COMMON_KERNEL_FOLDER/out/.config" "$CONFIG_FOLDER/out/.config" "$KERNEL_PLATFORM_FOLDER/out/${OP_ANDROID_VERSION}-${OP_KERNEL_VERSION}/.config"; do
+          [ -f "$c" ] && CFG="$c" && break
+        done
+        if [ -z "$CFG" ]; then
+          echo "::warning::.config not found, cannot verify BBG state"
+          echo "::endgroup::"
+          exit 0
+        fi
+        echo "Config: $CFG"
+        grep -E 'CONFIG_BBG|baseband_guard' "$CFG" || echo "No CONFIG_BBG / baseband_guard entries present"
+        if [ "${{ env.OP_BBG }}" = "false" ] && grep -qE '^CONFIG_BBG=y' "$CFG"; then
+          echo "::error::CONFIG_BBG=y is enabled although bbg=false was requested"
+          exit 1
+        fi
+        echo "✅ BBG state matches the requested configuration"
+        echo "::endgroup::"
+
     - name: 📊 ccache Post-Build Statistics
       id: ccache_stats
       if: ${{ success() && (inputs.clean == false || inputs.clean == 'false') }}
@@ -2467,7 +2537,7 @@ runs:
         path: ${{ env.ARTIFACTS_FOLDER }}/${{ env.ZIP_NAME }}
         archive: false
         compression-level: 0
-        retention-days: 90
+        retention-days: ${{ inputs.artifact_retention_days }}
 
     - name: Upload ccache log
       if: success() && inputs.debug == 'true' && steps.build_kernel_step.conclusion == 'success'
@@ -2487,7 +2557,7 @@ runs:
         fetch-depth: 1
 
     - name: Save ccache cache
-      if: always() && steps.build_kernel_step.conclusion == 'success'
+      if: always() && steps.build_kernel_step.conclusion == 'success' && (inputs.save_cache == true || inputs.save_cache == 'true')
       uses: ./action-source/.github/actions/cache/save
       with:
         cache_path: ${{ env.CCACHE_DIR }}
