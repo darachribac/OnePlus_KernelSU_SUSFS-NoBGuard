@@ -1,10 +1,10 @@
 name: Build OP13S Kernel (BBG removed, nothing published)
 
 # OnePlus 13s = CPH2723 / OP612BL1 / SM8750 (soc 'sun'), android15-6.6 source, A16 firmware.
-# Reads configs/a16/OP13S_noBBG.json (a copy of configs/a16/OP13S.json with "bbg": false),
-# so the 'Add BBG' step of
-# .github/actions/build-kernel is skipped and CONFIG_BBG never reaches gki_defconfig.
-# Output = Actions run artifact only (retained 90 days). No release, no tag, no cache writes.
+# Reads configs/a16/OP13S_noBBG.json - a copy of configs/a16/OP13S.json with "bbg": false
+# and "susfs": false - so the 'Add BBG' step of .github/actions/build-kernel is skipped,
+# CONFIG_BBG never reaches gki_defconfig and no SusFS patches are applied.
+# Output = Actions run artifact only (retained 90 days): no release, no tag, no cache writes.
 
 on:
   workflow_dispatch:
@@ -38,10 +38,6 @@ on:
         description: 'Custom kernel build timestamp for uname -a. Empty = current time.'
         type: string
         default: ''
-      susfs_ref:
-        description: 'SusFS branch or commit for android15-6.6 (empty = gki-android15-6.6)'
-        type: string
-        default: 'gki-android15-6.6'
       kernel_name:
         description: 'LOCALVERSION suffix shown by uname -a'
         type: string
@@ -159,7 +155,6 @@ jobs:
           op_config_json: ${{ steps.cfg.outputs.config_json }}
           ksu_type: ${{ matrix.ksu_type }}
           ksu_branch_or_hash: ${{ matrix.ksu_hash }}
-          susfs_commit_hash_or_branch: ${{ inputs.susfs_ref }}
           optimize_level: ${{ inputs.optimize_level }}
           mlgo: ${{ inputs.mlgo }}
           build_timestamp: ${{ inputs.build_timestamp }}
@@ -178,7 +173,7 @@ jobs:
 
           - Kernel: `${{ steps.build.outputs.kernel_version }}`
           - KernelSU: `${{ matrix.ksu_type }}` v${{ steps.build.outputs.ksu_version }}
-          - SUSFS: `${{ steps.build.outputs.susfs_version }}`
+          - SusFS: **not included** (susfs=false in the config)
           - Baseband Guard (BBG): **removed** - the Add BBG step is skipped for this build
           - Flashable ZIP: `${{ steps.build.outputs.zip_name }}` (Actions artifact only)
           - Image SHA256: `${{ steps.build.outputs.image_sha256 }}`
