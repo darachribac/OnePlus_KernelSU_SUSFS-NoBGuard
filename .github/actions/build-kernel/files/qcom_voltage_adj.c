@@ -56,7 +56,7 @@
  * names its debugfs directory after the SPMI device (e.g. "0-00"), which
  * is what a userspace 0x7151 cross-check looks for.
  */
-static const struct regmap_config qvadj_spmi_regmap_config = {
+static struct regmap_config qvadj_spmi_regmap_config = {
 	.reg_bits	= 16,
 	.val_bits	= 8,
 	.max_register	= 0xffff,
@@ -87,6 +87,7 @@ static unsigned int qvadj_attempts;
 static bool qvadj_gave_up;
 static bool qvadj_logged_no_device;
 static bool qvadj_logged_no_regmap;
+static struct regmap *qvadj_ext_map;
 
 /* First attempt after ~1s, settling at 30s: covers slow vendor module loading. */
 static const unsigned int qvadj_retry_delay_ms[] = {
@@ -256,11 +257,27 @@ static struct spmi_device *qvadj_find_pmic(void)
 	return sdev;
 }
 
+/* Read SDAM2 once so attach only succeeds on a map that can really reach it. */
+static int qvadj_probe_sdam(struct regmap *regmap)
+{
+	int ret;
+	u32 val = 0;
+
+	ret = regmap_read(regmap, SDAM2_MEM17, &val);
+	if (ret < 0)
+		pr_info("qvadj: SDAM2 0x%04x read failed: %d\n", SDAM2_MEM17, ret);
+	else
+		pr_info("qvadj: SDAM2 0x%04x reads 0x%02x\n", SDAM2_MEM17, val);
+
+	return ret;
+}
+
 /* Called with qvadj_attach_lock held. */
 static int qvadj_try_attach_locked(const char *why)
 {
 	struct spmi_device *sdev;
 	struct regmap *regmap;
+	int ret;
 
 	if (pd && pd->regmap)
 		return 0;
@@ -270,6 +287,8 @@ static int qvadj_try_attach_locked(const char *why)
 		return -ENODEV;
 	}
 
+	sdam_reg = SDAM2_MEM17;
+
 	sdev = qvadj_find_pmic();
 	if (!sdev) {
 		pr_info_ratelimited("qvadj: no SPMI PMIC device yet (%s)\n", why);
@@ -277,34 +296,56 @@ static int qvadj_try_attach_locked(const char *why)
 	}
 
 	/*
-	 * Prefer the regmap the vendor PMIC MFD already set up; only create
-	 * one ourselves if none exists. Neither path binds a driver to the
-	 * PMIC node, so the stock vadc/pon/rtc children keep working.
+	 * Prefer the regmap the vendor PMIC MFD already set up: no second map, no
+	 * second debugfs directory, and the stock vadc/pon/rtc children of that
+	 * MFD stay untouched.
 	 */
 	regmap = dev_get_regmap(&sdev->dev, NULL);
-	if (regmap) {
-		pr_info("qvadj: using the existing regmap of SPMI device %s\n",
-			dev_name(&sdev->dev));
-	} else {
+
+	/* Reuse our own map across retries instead of creating one per attempt. */
+	if (!regmap && qvadj_ext_map)
+		regmap = qvadj_ext_map;
+
+	if (!regmap) {
+		/*
+		 * Left unnamed on purpose: regmap then names its debugfs directory
+		 * after the device ("0-00"), which is also what the userspace SDAM
+		 * 0x7151 cross-check looks for.
+		 */
 		regmap = devm_regmap_init_spmi_ext(sdev, &qvadj_spmi_regmap_config);
 		if (IS_ERR(regmap)) {
 			pr_err("qvadj: ext regmap init on %s failed: %ld\n",
 				dev_name(&sdev->dev), PTR_ERR(regmap));
+			spmi_device_put(sdev);
 			return PTR_ERR(regmap);
 		}
+		qvadj_ext_map = regmap;
 		pr_info("qvadj: created ext regmap for SPMI device %s\n",
 			dev_name(&sdev->dev));
 	}
 
-	sdam_reg = SDAM2_MEM17;
-	pd->regmap = regmap;
+	/*
+	 * Only treat ourselves as attached once SDAM2 really is readable, so a
+	 * dead map never produces a get_overrides that the app cannot parse. A
+	 * failing read is retried on the next attempt and always logged.
+	 */
+	ret = qvadj_probe_sdam(regmap);
+	if (ret < 0) {
+		spmi_device_put(sdev);
+		return ret;
+	}
 
+	/*
+	 * The reference taken for this SPMI device is kept for the lifetime of
+	 * the driver, pinning the device (and through it the controller) that the
+	 * regmap talks to. The regmap itself stays owned by whoever created it.
+	 */
+	pd->regmap = regmap;
 	pr_info("qvadj: attached (SPMI device %s, SDAM2 register 0x%04x)\n",
 		dev_name(&sdev->dev), sdam_reg);
 
 	return 0;
 }
-
 static int qvadj_ensure_attached(void)
 {
 	int ret;
