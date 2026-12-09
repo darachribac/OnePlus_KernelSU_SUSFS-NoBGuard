@@ -150,6 +150,7 @@ static int __init qvadj_init(void)
 	if (!pd)
 		return -ENOMEM;
 
+	sdam_reg = SDAM2_MEM17;
 	mutex_init(&pd->lock);
 	pd->regmap = regmap;
 
