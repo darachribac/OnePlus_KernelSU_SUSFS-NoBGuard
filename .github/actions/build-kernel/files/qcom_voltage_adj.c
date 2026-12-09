@@ -120,7 +120,7 @@ static void qvadj_log_attempt(int err)
 		qvadj_logged_no_regmap = true;
 	}
 
-	pr_info("qvadj: attach attempt %u failed: %d (no SPMI PMIC device or no regmap yet)\n",
+	pr_info("qvadj: attach attempt %u failed: %d (no SPMI PMIC device, no regmap, or SDAM2 unreadable)\n",
 		qvadj_attempts, err);
 }
 
@@ -467,7 +467,16 @@ static int qvadj_get_overrides_show(struct seq_file *s, void *data)
 		return 0;
 	}
 
-	qvadj_get_cur_voltage_overrides(&global_rails_index, &cpu_rails_index, sdam_reg);
+	ret = qvadj_get_cur_voltage_overrides(&global_rails_index, &cpu_rails_index, sdam_reg);
+	if (ret < 0) {
+		/*
+		 * Report honestly rather than inventing indices: userspace treats a
+		 * missing SDAM2 read as "interface not usable" instead of silently
+		 * believing the PMIC is at index 0.
+		 */
+		seq_printf(s, "qvadj: SDAM2 0x%04x read failed (%d)\n", sdam_reg, ret);
+		return 0;
+	}
 
 	seq_printf(s, "CPUSS rails index: %u\n", cpu_rails_index);
 	seq_printf(s, "Global rails index: %u\n", global_rails_index);
