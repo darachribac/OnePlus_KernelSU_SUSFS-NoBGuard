@@ -95,6 +95,13 @@ static const unsigned int qvadj_retry_delay_ms[] = {
 };
 
 #define QVADJ_MAX_ATTEMPTS 30
+/*
+ * Only build our own PMIC regmap once the vendor PMIC MFD has had time to
+ * probe (its driver is usually a module loaded after this initcall). That
+ * avoids a second regmap and a duplicate regmap debugfs directory when the
+ * vendor one does show up.
+ */
+#define QVADJ_SELF_MAP_AFTER 8
 #define QVADJ_MAX_WALK_DEPTH 16
 
 static unsigned int qvadj_next_delay_ms(unsigned int attempt)
@@ -296,17 +303,19 @@ static int qvadj_try_attach_locked(const char *why)
 	}
 
 	/*
-	 * Prefer the regmap the vendor PMIC MFD already set up: no second map, no
+	 * Once we built our own map we stick with it across retries. Otherwise
+	 * prefer the regmap the vendor PMIC MFD already set up: no second map, no
 	 * second debugfs directory, and the stock vadc/pon/rtc children of that
-	 * MFD stay untouched.
+	 * MFD stay untouched. Our own map is only created after
+	 * QVADJ_SELF_MAP_AFTER attempts, by which time a vendor PMIC MFD - if this
+	 * device has one at all - has had time to probe.
 	 */
-	regmap = dev_get_regmap(&sdev->dev, NULL);
+	regmap = qvadj_ext_map;
 
-	/* Reuse our own map across retries instead of creating one per attempt. */
-	if (!regmap && qvadj_ext_map)
-		regmap = qvadj_ext_map;
+	if (!regmap)
+		regmap = dev_get_regmap(&sdev->dev, NULL);
 
-	if (!regmap) {
+	if (!regmap && qvadj_attempts >= QVADJ_SELF_MAP_AFTER) {
 		/*
 		 * Left unnamed on purpose: regmap then names its debugfs directory
 		 * after the device ("0-00"), which is also what the userspace SDAM
