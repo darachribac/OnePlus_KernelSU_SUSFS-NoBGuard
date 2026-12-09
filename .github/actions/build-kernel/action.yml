@@ -1334,6 +1334,50 @@ runs:
         echo "BBG will not be built"
         echo "::endgroup::"
 
+    - name: Inject QVADJ
+      if: ${{ env.OP_QVADJ == 'true' }}
+      shell: bash
+      run: |
+        set -euo pipefail
+        echo "::group::Inject QVADJ voltage-adjust driver"
+        SRC="$GITHUB_WORKSPACE/action-source/.github/actions/build-kernel/files"
+        cd "$COMMON_KERNEL_FOLDER"
+
+        echo "Installing qcom_voltage_adj source..."
+        install -D -m 644 "$SRC/qcom_voltage_adj.c" drivers/soc/qcom/qcom_voltage_adj.c
+        install -D -m 644 "$SRC/qcom_voltage_adj.h" include/soc/qcom/qcom_voltage_adj.h
+
+        echo "Registering QCOM_VADJ in drivers/soc/qcom/Kconfig..."
+        if ! grep -q '^config QCOM_VADJ$' drivers/soc/qcom/Kconfig; then
+          printf '%s\n' \
+            'config QCOM_VADJ' \
+            '  tristate "Qualcomm Voltage Adjustment driver"' \
+            '  default y' \
+            '  depends on SPMI && REGMAP_SPMI' \
+            '  help' \
+            '    Support for QTI QVADJ voltage overrides (debugfs interface).' \
+            '' >> drivers/soc/qcom/Kconfig
+        else
+          echo "QCOM_VADJ already present in Kconfig, skipping"
+        fi
+
+        echo "Registering QCOM_VADJ in drivers/soc/qcom/Makefile..."
+        if ! grep -q 'CONFIG_QCOM_VADJ' drivers/soc/qcom/Makefile; then
+          echo 'obj-$(CONFIG_QCOM_VADJ) += qcom_voltage_adj.o' >> drivers/soc/qcom/Makefile
+        else
+          echo "QCOM_VADJ already present in Makefile, skipping"
+        fi
+
+        echo "Enabling CONFIG_QCOM_VADJ in gki_defconfig..."
+        if ! grep -q '^CONFIG_QCOM_VADJ=y' arch/arm64/configs/gki_defconfig; then
+          echo 'CONFIG_QCOM_VADJ=y' >> arch/arm64/configs/gki_defconfig
+        else
+          echo "CONFIG_QCOM_VADJ already present in gki_defconfig, skipping"
+        fi
+
+        echo "✅ QVADJ driver injected"
+        echo "::endgroup::"
+
     - name: Apply KSU Hooks
       shell: bash
       if: ${{ env.NEED_HOOKS == 'true' }}
